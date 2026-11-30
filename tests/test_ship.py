@@ -269,6 +269,72 @@ def test_a_deleted_upstream_file_is_stale(repo, memory_dir, monkeypatch):
     assert it["why"] == "the default branch deleted this file"
 
 
+def _commit_on_origin(repo, tree, msg):
+    """Move origin/main to a new commit with ``tree`` (no checkout, no working tree change)."""
+    sha = subprocess.run(["git", "-C", repo, "commit-tree", tree, "-p", "refs/remotes/origin/main", "-m", msg],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    _origin(repo, sha)
+    return sha
+
+
+def _squash_merge_then_fold(repo, branch, name, tmp_path):
+    """The live case: the ship branch lands as a squash (its commit is not an ancestor), the
+    branch is deleted, and a later commit on the default branch deletes the file (a fold)."""
+    _commit_on_origin(repo, _git(repo, "rev-parse", f"{branch}^{{tree}}"), "squash-merge the ship")
+    _git(repo, "branch", "-D", branch)
+    env = {**os.environ, "GIT_INDEX_FILE": str(tmp_path / "fold-index")}
+    run = lambda *a: subprocess.run(["git", "-C", repo, *a], env=env, capture_output=True, text=True, check=True).stdout.strip()  # noqa: E731
+    run("read-tree", "refs/remotes/origin/main")
+    run("rm", "-q", "--cached", f".claude/memory/{name}")
+    _commit_on_origin(repo, run("write-tree"), "fold: retire the journal")
+
+
+def test_a_shipped_memory_the_default_branch_later_deleted_is_stale_never_shipped_again(
+        repo, memory_dir, monkeypatch, capsys, tmp_path):
+    """A new memory ships, lands by squash, and a fold deletes it on the default branch before
+    this checkout pulls: its outbox copy has no ``base_sha256`` and the base has no file, but
+    its ``shipped`` stamp says it went out. It is stale (a deletion never resurrects a file),
+    ``--drop`` clears it, and ``--yes`` neither ships it nor drops it on its own."""
+    _corpus(repo, memory_dir, monkeypatch)
+    _save(repo, memory_dir, "wide_menu_round", "a round journal the fold retires")
+    assert _ship(memory_dir, "--yes") == 0
+    (branch,) = _branches(repo)
+    _squash_merge_then_fold(repo, branch, "wide_menu_round.md", tmp_path)
+    plan = S.build_plan(memory_dir, repo)
+    assert plan["new"] == [] and plan["waiting"] == []
+    (it,) = plan["stale"]
+    assert it["name"] == "wide_menu_round.md" and it["why"] == "the default branch deleted this file"
+    capsys.readouterr()
+    assert _ship(memory_dir, "--yes") == 0
+    out = capsys.readouterr().out
+    assert "nothing to ship" in out and _branches(repo) == []
+    assert os.path.isfile(os.path.join(OB.outbox_dir(memory_dir), "wide_menu_round.md"))  # kept: --drop is explicit
+    assert "re-add it to origin/main on purpose: hippo ship --mine wide_menu_round" in out
+    assert _ship(memory_dir, "--drop", "wide_menu_round") == 0
+    assert not os.path.exists(os.path.join(OB.outbox_dir(memory_dir), "wide_menu_round.md"))
+    assert "wide_menu_round.md" not in OB.read_manifest(memory_dir)
+    assert S.build_plan(memory_dir, repo)["stale"] == []
+
+
+def test_a_shipped_memory_edited_after_the_ship_then_deleted_upstream_is_stale(
+        repo, memory_dir, monkeypatch, tmp_path):
+    """The same, with the copy edited after it shipped: the bytes differ from the stamp, the
+    default branch still deleted the file, and that edit does not bring it back either."""
+    _corpus(repo, memory_dir, monkeypatch)
+    _save(repo, memory_dir, "wide_menu_round", "a round journal the fold retires")
+    assert _ship(memory_dir, "--yes") == 0
+    (branch,) = _branches(repo)
+    dest = os.path.join(OB.outbox_dir(memory_dir), "wide_menu_round.md")
+    with open(dest, "a", encoding="utf-8") as fh:
+        fh.write("\na later line\n")
+    assert OB.record_write(memory_dir, dest, repo) is None
+    _squash_merge_then_fold(repo, branch, "wide_menu_round.md", tmp_path)
+    plan = S.build_plan(memory_dir, repo)
+    assert plan["new"] == []
+    (it,) = plan["stale"]
+    assert it["why"] == "the default branch deleted this file" and "+a later line" in it["diff"]
+
+
 # --------------------------------------------------------------------------- #
 # 1. Non-memory content never ships
 # --------------------------------------------------------------------------- #
