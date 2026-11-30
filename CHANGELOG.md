@@ -7,6 +7,37 @@ are written by hand as the final commit of each release PR, `plugin.json` and
 `marketplace.json` versions are kept in lockstep by `tests/test_version_sync.py`
 and the tag-time `release.yml`, and every entry states a **re-bootstrap** flag.
 
+## v1.50.2 — 2026-11-30 — "Retired stays retired"
+
+**re-bootstrap: no** — `plugin/requirements.txt` byte-identical since v1.28.0; corpus format
+still **5**, citation derivation still **6**, link cache still **6**, index schema still **8**.
+Nothing re-indexes.
+
+**Operator action: none required.** It matters only on a corpus that saves to the outbox. A
+copy this fix reclassifies shows as `stale` in `hippo ship`'s preview; clear it with
+`hippo ship --drop <name>`.
+
+**Fixed**
+- **OUT-2: `hippo ship` no longer brings back a file the default branch deleted.** A new
+  memory has no `base_sha256` in the outbox manifest. Once it shipped, its branch landed by
+  squash merge and was deleted, and a later commit deleted the file on the default branch (a
+  fold that retires round journals, say), the plan compared "no base" with "no file", found
+  them equal and classed the copy `new`. The next `--yes` would have put the deleted file back.
+  The copy stays in the outbox until this checkout pulls the landing, so this happens whenever
+  the deletion lands first. Found on a corpus whose daily fold retired a journal shipped the
+  same week. Now a copy with a `shipped` stamp, whose base lacks the file but whose history
+  once held it, is `stale` with "the default branch deleted this file", the same as an edit
+  of a file deleted upstream. The check is one path-limited `git log`, run only for such a
+  copy. This covers a copy edited after it shipped too.
+  - `--drop` takes it, since it only takes a stale item. `--yes` neither ships nor drops it:
+    the outbox is not versioned, so dropping is the lane's one act that cannot be undone, and
+    hippo does not do it on an inference. A deletion upstream can be a mistake.
+  - `--mine` on a deleted file re-adds it on purpose. The preview now says so ("re-add it to
+    origin/main on purpose") rather than "keep the outbox copy as an edit of the current
+    version", which has no current version to edit.
+  - Unchanged: a shipped copy whose branch was deleted without landing, and that the default
+    branch never held, is still `new` and ships again.
+
 ## v1.50.1 — 2026-11-27 — "Only what is used"
 
 **re-bootstrap: no** — `plugin/requirements.txt` byte-identical since v1.28.0; corpus format
