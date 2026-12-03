@@ -166,13 +166,19 @@ releases:
       - "Not measured: the shipped 900 s idle exit, a build's peak memory in the daemon, the largest private corpus, a quiet machine"
   - version: v1.50.1
     theme: "Only what is used (HCR-7's follow-ups: #266, the daemon's lifetime as the eleventh ruling of ROADMAP.retrieval.yaml has it, an idle model dropped after 1,800 s, the daemon reaped 60 s after the last warm server on high, the explicit recall's retry, a warm server no longer keeping every index it loaded (0.49 to 0.77 GB through a 1,070-memory build, from 2.41 to 6.89 GB), README's cost re-measured; #267, a high/ build no longer embeds digest sections nothing reads). No ROADMAP.v2 item"
-    status: in review
+    status: released
     re_bootstrap: "no"
     open_gates:
       - "Five calls in #266 are the builder's and wait on the owner (HCR-7 open_for_owner (4)): the three-failed-passes exit, one idle clock per model, a day-old heartbeat not counting, the 60 s grace, the explicit recall's retry"
       - "Not run on real weights: the failed-passes exit, the refusal for a model dropped between ready() and the query, the explicit recall's retry, a warm rerank after a drop; the 8B on the large corpus; a quiet machine"
       - "#267's build-time saving was not re-measured with a real model after the fix"
       - "Digest sections are still not served on a high call: a high twin for them is a separate item"
+  - version: v1.50.2
+    theme: "Retired stays retired (one fix to OUT-2's hippo ship: a memory this machine shipped, landed by squash merge and later deleted on the default branch, by a fold or a retire, was classed new and shipped again, putting the deleted file back; it is now stale, so --drop clears it and --yes ships nothing). No ROADMAP.v2 item"
+    status: in review
+    re_bootstrap: "no"
+    open_gates:
+      - "A stale copy whose content the default branch retired on purpose is still cleared by hand, one --drop per item; land() does not drop it on its own (the owner may rule otherwise)"
   - version: v2.0.0
     theme: "Smaller, calmer, honest"
     status: planned

@@ -11,6 +11,13 @@ Update via the marketplace (`/plugin`). Most releases need nothing more. When a 
 Python dependencies, the CHANGELOG entry says **re-bootstrap: yes** — run `/hippo:bootstrap` again to
 rebuild the venv. `/hippo:doctor`'s `plugin_version` / `bootstrap` checks flag a stale bootstrap.
 
+### v1.50.2: a shipped memory the default branch deleted is stale, not new
+
+**Nothing to run.** On a corpus that saves to the outbox, a memory you shipped that a later
+commit deleted on the default branch (a fold, a retire) now shows as `stale` in `hippo ship`'s
+preview. Before this fix it showed as `new`, and `--yes` would have shipped it back. Clear each
+one with `hippo ship --drop <name>`.
+
 ### v1.50.1: the shared daemon drops an idle model instead of exiting
 
 **Nothing to run.** On `high`, restart open sessions. The daemon now stays while a session on
