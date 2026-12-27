@@ -62,7 +62,8 @@ def _release_mlx_memory() -> None:
 class Server:
     def __init__(self, path: str, backend: Callable[[str, int, str], object], idle_s: float,
                  rerank_backend: Optional[Callable[[str, str], object]] = None,
-                 grace_s: Optional[float] = None, live: Optional[Callable[[], int]] = None) -> None:
+                 grace_s: Optional[float] = None, live: Optional[Callable[[], int]] = None,
+                 trial: Optional[D.hold.Trial] = None) -> None:
         self.path, self.backend, self.idle_s = path, backend, idle_s
         self.rerank_backend = rerank_backend
         self.grace_s = D.grace_seconds() if grace_s is None else grace_s
@@ -70,8 +71,10 @@ class Server:
         self._last_live = self._live_read = time.monotonic()
         self._loading: set = set()  # models a refused request started loading
         self._used: Dict[str, float] = {}  # space or reranker -> when it was last asked for
-        self._failed = 0  # model passes that raised, in a row
-        self._broken = False
+        self._trial = trial  # this start on record (embed_daemon_hold); None in most tests
+        self._failed = 0  # model loads and passes that raised, in a row
+        self._leaving = False  # the failure that ends this daemon has been met
+        self._broken = False  # and is on record: the accept loop ends on this
         self.models: Dict[str, object] = {}
         self.rerankers: Dict[str, object] = {}
         self.loads = 0
@@ -111,7 +114,7 @@ class Server:
             why = E.unavailable_reason(model)
             if why:
                 raise _Unavailable(why, "model_not_warmed")
-            emb = self.backend(model, dim, E.snapshot_dir(model))
+            emb = self._load(lambda: self.backend(model, dim, E.snapshot_dir(model)))
             self.models[space] = emb
             self.loads += 1
             self._used[space] = time.monotonic()  # its idle clock starts once it is held
@@ -130,7 +133,7 @@ class Server:
             why = R.unavailable_reason(model)
             if why:
                 raise _Unavailable(why, "model_not_warmed")
-            rr = self.rerank_backend(model, R.snapshot_dir(model))
+            rr = self._load(lambda: self.rerank_backend(model, R.snapshot_dir(model)))
             self.rerankers[model] = rr
             self._scoring[model] = threading.Lock()
             self.rerank_loads += 1
@@ -190,8 +193,9 @@ class Server:
 
     def _pass(self, run: Callable[[], list]) -> list:
         """One model pass. ``D._BROKEN_AFTER`` in a row that raise mark the daemon broken, and
-        the accept loop ends it; a pass that works starts the count over. A caller that
-        stopped waiting (``EmbedAbandoned``) says nothing about the model."""
+        the accept loop ends it; a pass that works starts the count over and settles this
+        start as a good one. A caller that stopped waiting (``EmbedAbandoned``) says nothing
+        about the model."""
         from .embed_mlx import EmbedAbandoned
 
         try:
@@ -199,18 +203,35 @@ class Server:
         except EmbedAbandoned:
             raise
         except Exception as exc:
-            with self._lock:
-                self._failed += 1
-                broken = self._failed >= D._BROKEN_AFTER
-            if broken and not self._broken:
-                self._broken = True
-                sys.stderr.write(f"[hippo-embedd] pid {os.getpid()}: the model failed {D._BROKEN_AFTER} passes "
-                                 f"in a row ({type(exc).__name__}: {str(exc)[:200]}); leaving\n")
-                sys.stderr.flush()
+            self._model_failed(exc)
             raise
         with self._lock:
             self._failed = 0
+        if self._trial is not None:
+            self._trial.worked()
         return out
+
+    def _load(self, make: Callable[[], object]):
+        """One model load. A load that raises counts like a pass that does: each is gigabytes
+        read for nothing, and every session's next prompt would ask for it again. One that
+        works settles nothing: the daemon that could not reach Metal loaded every time."""
+        try:
+            return make()
+        except Exception as exc:
+            self._model_failed(exc)
+            raise
+
+    def _model_failed(self, exc: Exception) -> None:
+        with self._lock:
+            self._failed += 1
+            if self._failed < D._BROKEN_AFTER or self._leaving:
+                return
+            self._leaving = True
+        why = f"{type(exc).__name__}: {exc}"
+        wait = self._trial.failed(why) if self._trial is not None else 0.0
+        D.hold.say(f"the model failed {D._BROKEN_AFTER} times in a row; leaving, and nobody starts another "
+                   f"for {wait:.0f} s ({why[:D.hold.ERROR_MAX]})")
+        self._broken = True  # last: the lock is freed on it, and the next daemon reads the record
 
     def _busy(self, delta: int) -> None:
         with self._lock:

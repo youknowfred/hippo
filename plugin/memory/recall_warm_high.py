@@ -67,7 +67,7 @@ def high_index_dir(index_dir: str) -> str:
 class _State:
     def __init__(self) -> None:
         self.rerank: Optional[str] = None  # HCR-4: the warm reranker, on the high profile
-        self.status = "off"  # off | unavailable | loading | ready | failed
+        self.status = "off"  # off | unavailable | loading | ready | held | failed
         self.reason = ""
         self.space: Optional[str] = None
         self.load_ms: Optional[float] = None
@@ -267,9 +267,16 @@ def kick(memory_dir) -> None:
 def _run(space: str) -> None:
     from . import embed_mlx as E
 
+    from .embed_daemon_hold import Held
+
     try:
         emb = E.high_embedder(space)
         _note_loaded(emb)
+    except Held as exc:
+        # Not a failed load: nothing was tried. This thread ends, and the next served call
+        # starts another, which costs a ping and one small file read until the wait is over.
+        _ST.status, _ST.reason = "held", str(exc)
+        return
     except Exception as exc:
         _ST.status, _ST.reason = "failed", f"model load failed: {exc}"
         return
@@ -318,7 +325,10 @@ def _note_loaded(emb) -> None:
 def _revive(emb) -> None:
     """EMB-1: respawn the shared daemon and reload the model, on this thread. Only a served
     call sets the flag, so a session nobody prompts never keeps an idle daemon alive. A
-    failure leaves the flag down; the next served call raises it again."""
+    failure leaves the flag down; the next served call raises it again, and
+    ``embed_daemon_hold`` decides whether that one may start a daemon."""
+    from .embed_daemon_hold import Held
+
     _ST.revive = False
     revive = getattr(emb, "revive", None)
     if revive is None or getattr(emb, "alive", True):
@@ -327,6 +337,8 @@ def _revive(emb) -> None:
     try:
         revive()
         _note_loaded(emb)
+    except Held as exc:
+        _ST.status, _ST.reason = "held", str(exc)
     except Exception as exc:
         _ST.reason = f"the shared embed daemon did not come back: {exc}"
 
@@ -370,6 +382,11 @@ def refresh_tier(memory_dir: str, index_dir: str, space: str) -> bool:
     if emb is not None and not getattr(emb, "alive", True):
         # EMB-1: the shared daemon is gone. A build now would fail every embed and write the
         # twin back with no rows; it waits for a served call to bring the daemon back.
+        return False
+    held = getattr(emb, "held", None)
+    if held is not None and held():
+        # The daemon failed and is being held back. This session may not have noticed: idle
+        # ones, asking every REFRESH_EVERY_S, were what kept the 2026-11-28 loop going.
         return False
     lock = _build_lock(hdir)
     if lock is None:
@@ -528,6 +545,8 @@ def _daemon_state() -> str:
     except Exception:
         return ""
     if info is None:
+        if D.hold.failing(D.socket_path()) is not None:
+            return "embed daemon not running"  # doctor_meaning's note says why, and until when
         return "embed daemon not running (the next warm prompt on high is served lean and starts it)"
     held = list(info.get("loaded") or []) + list(info.get("rerankers") or [])
     if not held and (info.get("stats") or {}).get("unloads"):
@@ -536,6 +555,22 @@ def _daemon_state() -> str:
     if not held:
         return f"embed daemon running (pid {info.get('pid')}), no model loaded yet"
     return f"embed daemon running (pid {info.get('pid')}), holding {', '.join(held)}: the one copy on this machine"
+
+
+def _daemon_failing() -> str:
+    """Why the shared daemon is not running, when its model could not run: how often, the
+    last error, when it is tried again. "" when it is up, or has not failed."""
+    try:
+        from . import embed_daemon as D
+
+        path = D.socket_path()
+        rec = D.hold.failing(path)
+        if rec is None or D.ping(path, timeout=0.5) is not None:
+            return ""
+        return (f"High is serving lean: {D.hold.explain(rec)}. "
+                f"Log: {D.log_path_for(path)}.")
+    except Exception:
+        return ""
 
 
 def doctor_meaning(lean: str, profile: str) -> Tuple[str, str]:
@@ -554,6 +589,9 @@ def doctor_meaning(lean: str, profile: str) -> Tuple[str, str]:
     if daemon:
         meaning = (f"dense {space} via MLX in the shared embed daemon, for every warm server "
                    f"(the spawned hook serves lean: {lean}); {daemon}")
+        failing = _daemon_failing()
+        if failing:
+            return meaning, failing
     from .recall_warm import server_states
 
     live = [r["high"] for r in server_states() if r.get("alive") and isinstance(r.get("high"), dict)]

@@ -353,8 +353,13 @@ def reranker(model: str):
         if reason:
             raise RerankUnavailable(reason)
         _STATUS[model] = {"status": "loading", "reason": ""}
+        from .embed_daemon_hold import Held
+
         try:
             rr = BACKEND(model, snapshot_dir(model))
+        except Held as exc:  # nothing was tried, so nothing is remembered: a later call asks again
+            _STATUS.pop(model, None)
+            raise RerankUnavailable(str(exc)) from exc
         except Exception as exc:
             _STATUS[model] = {"status": "failed", "reason": f"model load failed: {exc}"}
             raise RerankUnavailable(str(exc)) from exc
