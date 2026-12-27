@@ -174,11 +174,13 @@ releases:
       - "#267's build-time saving was not re-measured with a real model after the fix"
       - "Digest sections are still not served on a high call: a high twin for them is a separate item"
   - version: v1.50.2
-    theme: "Retired stays retired (one fix to OUT-2's hippo ship: a memory this machine shipped, landed by squash merge and later deleted on the default branch, by a fold or a retire, was classed new and shipped again, putting the deleted file back; it is now stale, so --drop clears it and --yes ships nothing). No ROADMAP.v2 item"
+    theme: "Retired stays retired (two fixes: OUT-2's hippo ship, a memory this machine shipped, landed by squash merge and later deleted on the default branch, by a fold or a retire, was classed new and shipped again, putting the deleted file back; it is now stale, so --drop clears it and --yes ships nothing; and #271, on high the shared embed daemon started by exec, not a bare fork, which had no connection to Metal's compiler, with a restart limit every session shares, a high/ build that keeps its rows when the model fails, and a dated, bounded log). No ROADMAP.v2 item"
     status: in review
     re_bootstrap: "no"
     open_gates:
       - "A stale copy whose content the default branch retired on purpose is still cleared by hand, one --drop per item; land() does not drop it on its own (the owner may rule otherwise)"
+      - "#271 was not run with the real 4B weights, nor started from a live session: read the daemon's log on the owner's Mac after the update"
+      - "#271's restart limit is the builder's (one free fresh start, then 60 s doubling to an hour, forgotten after an hour of work) and waits on the owner"
   - version: v2.0.0
     theme: "Smaller, calmer, honest"
     status: planned
