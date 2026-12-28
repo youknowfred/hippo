@@ -144,6 +144,15 @@ def _loaded(path):
     return (D.ping(path) or {}).get("loaded")
 
 
+def _unload(srv):
+    """``srv.unload()`` once the last request has finished. A handler sends its reply and only
+    then leaves (``_busy(-1)`` in its ``finally``), and a load started behind a refused call
+    leaves after the model is held, so a test that unloads right after a reply can find one
+    still in flight, and ``unload`` refuses by design (CI, 2026-11-30: PR #269, py3.10)."""
+    assert _wait(lambda: srv._inflight == 0), "a request never finished"
+    return srv.unload()
+
+
 # --------------------------------------------------------------------------- #
 # The windows
 # --------------------------------------------------------------------------- #
@@ -361,7 +370,7 @@ def test_a_served_query_for_a_model_the_daemon_does_not_hold_is_refused_at_once_
         hdr, payload = D.request(srv.path, served)
         assert hdr["ok"] and len(payload) == 16 and D.ping(srv.path)["loads"] == 1
         # A caller with no wait of its own (a bench, the floor sweep) still gets its vector.
-        assert srv.unload() is True
+        assert _unload(srv) is True
         hdr, _ = D.request(srv.path, {"op": "query", "space": _SPACE, "texts": ["q"]})
         assert hdr["ok"] and D.ping(srv.path)["loads"] == 2
 
@@ -376,14 +385,14 @@ def test_a_warm_rerank_for_a_reranker_the_daemon_does_not_hold_answers_busy_and_
         assert _wait(lambda: D.ping(srv.path)["rerankers"] == [_RR])
         assert D.request(srv.path, warm)[0] == {"ok": True, "scores": [1.0, 1.0]}
         # An explicit surface (a 15 s bound) waits for the load instead of losing the rerank.
-        assert srv.unload() is True
+        assert _unload(srv) is True
         hdr, _ = D.request(srv.path, dict(warm, wait_s=5.0))
         assert hdr == {"ok": True, "scores": [1.0, 1.0]} and D.ping(srv.path)["rerank_loads"] == 2
 
 
 def test_the_first_prompt_after_the_model_was_dropped_is_lean_and_high_comes_back(daemon, project, monkeypatch):
     _serve_high(project, monkeypatch)
-    assert daemon.unload() is True
+    assert _unload(daemon) is True
     assert _loaded(daemon.path) == [] and E.loaded(_SPACE) is not None  # nobody has noticed yet
     out = _serve_warm("s3", "p3", _PROMPT)
     _lean_untripped("s3", out)
@@ -397,7 +406,7 @@ def test_the_first_prompt_after_the_model_was_dropped_is_lean_and_high_comes_bac
 
 def test_a_model_dropped_between_the_question_and_the_query_serves_lean_with_no_hold(daemon, project, monkeypatch):
     _serve_high(project, monkeypatch)
-    assert daemon.unload() is True
+    assert _unload(daemon) is True
     monkeypatch.setattr(D.DaemonEmbedder, "ready", lambda self: True)  # asked a moment before the drop
     t0 = time.monotonic()
     out = _serve_warm("s3", "p3", _PROMPT)
@@ -412,7 +421,7 @@ def test_a_model_dropped_between_the_question_and_the_query_serves_lean_with_no_
 def test_doctor_says_when_the_daemon_dropped_its_model(daemon):
     D.DaemonEmbedder(_SPACE, _DIM)
     assert f"holding {_SPACE}" in H._daemon_state()
-    assert daemon.unload() is True
+    assert _unload(daemon) is True
     state = H._daemon_state()
     assert f"embed daemon running (pid {os.getpid()})" in state and "dropped its model" in state
     assert "served lean" in state

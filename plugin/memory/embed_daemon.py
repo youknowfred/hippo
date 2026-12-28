@@ -16,8 +16,14 @@ before.
     code.
   - **One daemon.** It holds an exclusive ``flock`` on ``<code>.lock`` for its whole life.
     Two spawns that race both start; the one that cannot take the lock exits.
-  - **Writes nothing** but its log. Index builds are the sessions' own, under IDX-1 and
-    HCR-9's per-twin build lock; the daemon only turns texts into vectors.
+  - **Started by ``exec``, never by ``fork`` alone.** ``--detach`` launches a new interpreter
+    in its own session and exits. Until v1.50.1 it forked and carried on in the child, and on
+    macOS such a child cannot reach Metal's compiler ("Connection init failed at lookup with
+    error 3 - No such process"): it loads the model, then fails every pass that needs a kernel
+    Metal has not already cached, and can never fill that cache itself.
+  - **Writes nothing** but its log and its restart record (below). Index builds are the
+    sessions' own, under IDX-1 and HCR-9's per-twin build lock; the daemon only turns texts
+    into vectors.
   - **It reaps itself** (HCR-7; the owner's eleventh ruling, 2026-11-27). It stays while a
     warm server on the high profile is alive (``recall_warm.server_states``: a heartbeat
     with a ``high`` record and a live pid). ``HIPPO_EMBED_DAEMON_GRACE_S`` (60) after the
@@ -31,9 +37,12 @@ before.
     for a fresh process). Each model has its own clock, so one a single session loaded
     once goes even while other sessions keep another busy. A ping is not activity, and no
     drop runs under a request.
-  - **A model that keeps failing ends the daemon.** Three passes in a row that raise (not a
-    caller that stopped waiting, not a load that cannot start) and it exits, so the next
-    call starts a fresh process instead of asking a broken one for days.
+  - **A model that keeps failing ends the daemon.** Three loads or passes in a row that raise
+    (not a caller that stopped waiting, not weights that are not here) and it exits, so the
+    next call starts a fresh process instead of asking a broken one for days.
+  - **But not without limit** (``embed_daemon_hold``). Each start is on record beside the
+    lock; from the second failure in a row nobody starts another until a wait that doubles
+    from 60 s to an hour is over. ``ensure`` raises ``Held`` meanwhile and recall is lean.
   - **When the model is gone** (dropped, or the daemon exited, crashed or was killed): a
     served prompt finds out before it attempts high (``DaemonEmbedder.ready``), the warm
     server serves that prompt lean, its existing degrade, and the ``hippo-high`` thread
@@ -78,6 +87,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Callable, Iterator, List, Optional, Tuple
 
+from . import embed_daemon_hold as hold
+
 ENABLE_ENV = "HIPPO_EMBED_DAEMON"
 IDLE_ENV = "HIPPO_EMBED_DAEMON_IDLE_S"
 GRACE_ENV = "HIPPO_EMBED_DAEMON_GRACE_S"
@@ -95,6 +106,9 @@ _LIVE_EVERY_S = 5.0  # how often the heartbeats are read
 # that stays for as long as a session is open would keep every session on lean for days.
 _BROKEN_AFTER = 3
 DIRNAME = "embedd"
+# The log is turned over at this size when a daemon starts, one older file kept. It had no
+# limit and no times in it: 197 MB on 2026-12-27, with no way to say when anything happened.
+_LOG_MAX_BYTES = 2**20
 _MAX_LINE = 256 * 2**20  # a request is texts: one build pass of whole memories, at most
 _CONNECT_S = 2.0
 _QUERY_S = 120.0
@@ -145,11 +159,12 @@ def grace_seconds() -> float:
 
 
 def code_id() -> str:
-    """Hash of the code that turns text into vectors or scores: this file and its server
-    half, ``embed_mlx.py`` and ``rerank_mlx.py``."""
+    """Hash of the code that turns text into vectors or scores: this file, its server half
+    and its restart limit, ``embed_mlx.py`` and ``rerank_mlx.py``."""
     h = hashlib.sha256()
     here = os.path.dirname(os.path.abspath(__file__))
-    for name in ("embed_mlx.py", "embed_daemon.py", "embed_daemon_server.py", "rerank_mlx.py"):
+    for name in ("embed_mlx.py", "embed_daemon.py", "embed_daemon_server.py", "embed_daemon_hold.py",
+                 "rerank_mlx.py"):
         try:
             with open(os.path.join(here, name), "rb") as fh:
                 h.update(fh.read())
@@ -231,14 +246,16 @@ SPAWN_ARGS: List[str] = []  # tests add ``--fake``
 
 def spawn(path: str) -> None:
     """Start a daemon for ``path``, detached from this session, so it outlives the session
-    that started it: the child forks the daemon off into its own session and exits at once,
+    that started it: the child launches the daemon in a session of its own and exits at once,
     and this process reaps it (no zombie, no still-running child left behind)."""
     plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = dict(os.environ)
     env["PYTHONPATH"] = plugin_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     env.setdefault("OPENBLAS_NUM_THREADS", "1")  # HCR-4's pin: BLAS threads beside Metal
     _private_dir(os.path.dirname(path))
-    log = open(path[: -len(".sock")] + ".log", "a")  # the daemon's stderr; nothing else writes it
+    log_path = log_path_for(path)
+    _turn_over(log_path)
+    log = open(log_path, "a")  # the daemon's stderr; nothing else writes it
     try:
         subprocess.run(
             [sys.executable, "-m", "memory.embed_daemon", "--socket", path, "--detach", *SPAWN_ARGS],
@@ -249,12 +266,28 @@ def spawn(path: str) -> None:
         log.close()
 
 
+def log_path_for(path: str) -> str:
+    return path[: -len(".sock")] + ".log"
+
+
+def _turn_over(log_path: str) -> None:
+    """Keep the log bounded: past ``_LOG_MAX_BYTES`` it becomes ``<log>.1``, replacing the
+    last one. Two sessions at once can cost the older file, never the running daemon's lines."""
+    try:
+        if os.path.getsize(log_path) > _LOG_MAX_BYTES:
+            os.replace(log_path, log_path + ".1")
+    except OSError:
+        pass
+
+
 def ensure(path: Optional[str] = None, wait_s: float = _SPAWN_WAIT_S) -> dict:
-    """The live daemon's ping reply, spawning one first when none answers."""
+    """The live daemon's ping reply, spawning one first when none answers. Raises
+    ``hold.Held``, and spawns nothing, while the last ones' failures are being waited out."""
     path = path or socket_path()
     info = ping(path)
     if info is not None:
         return info
+    _raise_if_held(path)
     spawn(path)
     end = time.monotonic() + wait_s
     while time.monotonic() < end:
@@ -262,7 +295,14 @@ def ensure(path: Optional[str] = None, wait_s: float = _SPAWN_WAIT_S) -> dict:
         info = ping(path)
         if info is not None:
             return info
-    raise RuntimeError(f"the shared embed daemon did not start (see {path[:-5]}.log)")
+        _raise_if_held(path)  # another session's start failed while this one waited
+    raise RuntimeError(f"the shared embed daemon did not start (see {log_path_for(path)})")
+
+
+def _raise_if_held(path: str) -> None:
+    rec = hold.held(path)
+    if rec is not None:
+        raise hold.Held(rec)
 
 
 # --------------------------------------------------------------------------- #
@@ -339,6 +379,14 @@ class DaemonEmbedder:
         if info is None or self.space not in (info.get("loaded") or []):
             self.alive = False
             return False
+        return True
+
+    def held(self) -> bool:
+        """The daemon is being held back after failing: not alive, and a build has nothing to
+        ask. Read from disk, so a session that never saw the failure knows it too."""
+        if hold.held(self.path) is None:
+            return False
+        self.alive = False
         return True
 
     def _vectors(self, op: str, texts: List[str], timeout: float, wait_ms: Optional[float] = None):
@@ -537,16 +585,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="hippo-embed-daemon")
     ap.add_argument("--socket", required=True)
     ap.add_argument("--fake", action="store_true", help="test-only deterministic embedder")
-    ap.add_argument("--detach", action="store_true", help="fork into a new session; the parent exits")
+    ap.add_argument("--detach", action="store_true", help="launch the daemon in a new session and exit")
     args = ap.parse_args(argv)
     if args.detach:
-        if os.fork() > 0:
-            os._exit(0)  # only the standard library is loaded here, so forking is safe
-        os.setsid()
+        # A new program, not a fork of this one: macOS gives a process its connection to
+        # Metal's compiler service at exec, and a forked child is left without one.
+        subprocess.Popen(
+            [sys.executable, "-m", "memory.embed_daemon", "--socket", args.socket,
+             *(["--fake"] if args.fake else [])],
+            stdin=subprocess.DEVNULL, start_new_session=True,
+        )
+        return 0
     _private_dir(os.path.dirname(args.socket))
     lock = _take_lock(args.socket)
     if lock is None:
         return 0  # another daemon owns this socket
+    trial = hold.Trial(args.socket)
+    if not trial.begin():
+        lock.close()
+        return 0  # the last ones failed and the wait is not over, or it cannot be written down
     if args.fake:
         from . import embed_mlx as E
 
@@ -563,16 +620,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         backend, rerank_backend = _MLXEmbedder, _MLXReranker
     from .embed_daemon_server import Server
 
-    srv = Server(args.socket, backend, idle_seconds(), rerank_backend, grace_seconds())
+    srv = Server(args.socket, backend, idle_seconds(), rerank_backend, grace_seconds(), trial=trial)
     srv.bind()
-    sys.stderr.write(f"[hippo-embedd] pid {os.getpid()} serving {args.socket}\n")
-    sys.stderr.flush()
+    hold.say(f"serving {args.socket}")
     try:
         srv.serve_forever()
+        trial.leave()
     finally:
-        why = "its model keeps failing" if srv._broken else "no warm server on high is left"
-        sys.stderr.write(f"[hippo-embedd] pid {os.getpid()} exiting ({why})\n")
-        lock.close()
+        hold.say(f"exiting ({'its model keeps failing' if srv._broken else 'no warm server on high is left'})")
+        lock.close()  # last: whoever takes it next reads a settled record
     return 0
 
 
