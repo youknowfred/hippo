@@ -11,6 +11,24 @@ Update via the marketplace (`/plugin`). Most releases need nothing more. When a 
 Python dependencies, the CHANGELOG entry says **re-bootstrap: yes** — run `/hippo:bootstrap` again to
 rebuild the venv. `/hippo:doctor`'s `plugin_version` / `bootstrap` checks flag a stale bootstrap.
 
+### v1.50.2: the `high` daemon's crash loop, and a shipped memory the default branch deleted
+
+**On `high`, restart every open session.** The shared daemon could not reach Metal's compiler and
+was restarted without limit, so recall was served `lean` while the GPU reloaded the model over and
+over. A session opened before the update keeps the old code and keeps that loop going. Afterwards:
+
+- A `high/` index that a failed build emptied rebuilds in the background the first time a warm
+  server runs on each project, at about a second per memory. Until then recall serves `lean`.
+- `/hippo:doctor`'s retrieval-profile line says so if the model still cannot run, with the last
+  error and when it is tried again.
+- Once every old session is closed, old `*.log` files in `${CLAUDE_PLUGIN_DATA}/embedd/` can be
+  deleted; one had grown to 197 MB.
+
+**On any profile, nothing to run for the second fix.** On a corpus that saves to the outbox, a memory you shipped that a later
+commit deleted on the default branch (a fold, a retire) now shows as `stale` in `hippo ship`'s
+preview. Before this fix it showed as `new`, and `--yes` would have shipped it back. Clear each
+one with `hippo ship --drop <name>`.
+
 ### v1.50.1: the shared daemon drops an idle model instead of exiting
 
 **Nothing to run.** On `high`, restart open sessions. The daemon now stays while a session on

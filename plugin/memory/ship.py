@@ -21,7 +21,8 @@ the contract: the sha256 of the committed bytes the copy was made from, None for
   whose tree holds these bytes, which is how a crash between the ref and the stamp is read),
   unchanged since, and that branch still exists. Not shipped again.
 - **stale**: the committed copy moved since the copy was made (or appeared under a new
-  memory's name, or was deleted). Shown as a bounded diff; never overwritten, never shipped.
+  memory's name, or was deleted, including a new memory that shipped, landed and was then
+  deleted on the default branch). Shown as a bounded diff; never overwritten, never shipped.
   ``--drop`` and ``--mine`` are the two ways out, each per item.
 - **held**: a credential shape, a threat-lint class, or bytes this machine withholds (hippo
   did not record writing them: shipping would launder a dropped-in or hand-edited file). The
@@ -150,6 +151,12 @@ def _ship_refs(top: str, rel: str) -> Dict[str, Dict[str, str]]:
 
 def _ref_exists(top: str, branch: str) -> bool:
     return _out(top, "rev-parse", "--verify", "-q", f"refs/heads/{branch}") is not None
+
+
+def _base_once_had(top: str, base_sha: str, path: str) -> bool:
+    """True when some commit in the base's history touched ``path``: a file the base lacks
+    now but once held was deleted there. Read only for a shipped copy the base lacks."""
+    return bool(_out(top, "log", "-1", "--format=%H", base_sha, "--", path))
 
 
 # --------------------------------------------------------------------------- #
@@ -353,6 +360,11 @@ def build_plan(memory_dir: str, repo_root: Optional[str] = None, base: Optional[
             base_sha = row.get("base_sha256")
             if shipped and committed is not None and item["committed_sha256"] == shipped.get("sha256"):
                 base_sha = item["committed_sha256"]  # an edit on top of what this machine shipped
+            if shipped and committed is None and base_sha is None and _base_once_had(top, b["sha"], f"{rel}/{name}"):
+                # It shipped, its branch is gone (a squash merge), and the default branch held
+                # the file and then deleted it (a fold, a retire): the copy is stale, not new, so
+                # a deletion on the default branch never resurrects it.
+                base_sha = shipped.get("sha256") or "shipped"
             if base_sha != item["committed_sha256"]:
                 why = ("the default branch changed this file too" if committed is not None and base_sha
                        else "the default branch now has a memory of this name" if committed is not None

@@ -7,6 +7,59 @@ are written by hand as the final commit of each release PR, `plugin.json` and
 `marketplace.json` versions are kept in lockstep by `tests/test_version_sync.py`
 and the tag-time `release.yml`, and every entry states a **re-bootstrap** flag.
 
+## v1.50.2 — 2026-12-27 — "Retired stays retired"
+
+**re-bootstrap: no** — `plugin/requirements.txt` byte-identical since v1.28.0; corpus format
+still **5**, citation derivation still **6**, link cache still **6**, index schema still **8**.
+Nothing re-indexes.
+
+**Operator action: on `high`, restart every open session.** One left open keeps the old code
+and the crash loop in the first item. On `lean` and `floor`: none required. On a corpus that
+saves to the outbox, a copy the second fix reclassifies shows as `stale` in `hippo ship`'s
+preview; clear it with `hippo ship --drop <name>`.
+
+**Fixed**
+- **On `high`, the shared embed daemon crash-looped, and recall was served `lean`.** One machine
+  started it about 436,000 times between 2026-11-28 and 2026-12-27, some 23 times a minute with
+  every session idle. Each start loaded 4 GB onto the GPU, failed three passes and left.
+  - *The cause.* The daemon was started with a bare `fork`. On macOS such a process has no
+    connection to Metal's compiler, so its model failed every pass that needed a kernel Metal
+    had not already cached. It is now started as a new program. Seen on an M4 Max: the same
+    small kernel compiles in a daemon started the new way and fails in one started the old way.
+  - *The limit.* A daemon whose model keeps failing leaves so a fresh one can try, and nothing
+    limited how often. Now one fresh start is free, and from the second failure in a row no
+    session starts another for 60 s, doubling to an hour. The count is kept on disk beside the
+    daemon's lock, so every session shares it, and a crash counts too. Recall is `lean`
+    meanwhile and `high` comes back by itself. An idle session no longer starts the daemon
+    during the wait.
+  - *The indexes.* A build whose model failed wrote the `high/` index back with no rows. It now
+    keeps the rows it has. An index emptied this way rebuilds in the background on `high`, at
+    about a second per memory.
+  - *What you can see.* `/hippo:doctor`'s retrieval-profile line says how often the model failed,
+    the last error and when it is tried again. The daemon's log is dated, keeps the whole error
+    and turns over at 1 MB; it had reached 197 MB.
+  - Not tested before release: the fixed daemon with the real 4B weights, or started from a
+    live session.
+- **OUT-2: `hippo ship` no longer brings back a file the default branch deleted.** A new
+  memory has no `base_sha256` in the outbox manifest. Once it shipped, its branch landed by
+  squash merge and was deleted, and a later commit deleted the file on the default branch (a
+  fold that retires round journals, say), the plan compared "no base" with "no file", found
+  them equal and classed the copy `new`. The next `--yes` would have put the deleted file back.
+  The copy stays in the outbox until this checkout pulls the landing, so this happens whenever
+  the deletion lands first. Found on a corpus whose daily fold retired a journal shipped the
+  same week. Now a copy with a `shipped` stamp, whose base lacks the file but whose history
+  once held it, is `stale` with "the default branch deleted this file", the same as an edit
+  of a file deleted upstream. The check is one path-limited `git log`, run only for such a
+  copy. This covers a copy edited after it shipped too.
+  - `--drop` takes it, since it only takes a stale item. `--yes` neither ships nor drops it:
+    the outbox is not versioned, so dropping is the lane's one act that cannot be undone, and
+    hippo does not do it on an inference. A deletion upstream can be a mistake.
+  - `--mine` on a deleted file re-adds it on purpose. The preview now says so ("re-add it to
+    origin/main on purpose") rather than "keep the outbox copy as an edit of the current
+    version", which has no current version to edit.
+  - Unchanged: a shipped copy whose branch was deleted without landing, and that the default
+    branch never held, is still `new` and ships again.
+
 ## v1.50.1 — 2026-11-27 — "Only what is used"
 
 **re-bootstrap: no** — `plugin/requirements.txt` byte-identical since v1.28.0; corpus format

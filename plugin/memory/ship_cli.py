@@ -44,7 +44,10 @@ def render(plan: dict, *, gate: Optional[dict] = None, done: Optional[dict] = No
     for it in plan["stale"]:
         lines.append(f"stale: {it['name']}: {it['why']}; it is not shipped and never overwrites the committed copy.")
         lines.append(it["diff"].rstrip("\n"))
-        lines.append(f"  keep the outbox copy as an edit of the current version: hippo ship --mine {it['stem']}")
+        if it.get("edit"):
+            lines.append(f"  keep the outbox copy as an edit of the current version: hippo ship --mine {it['stem']}")
+        else:
+            lines.append(f"  re-add it to {b['ref']} on purpose: hippo ship --mine {it['stem']}")
         lines.append(f"  or drop the outbox copy: hippo ship --drop {it['stem']}")
     for it in plan["held"]:
         lines.append(f"held: {it['name']}: {'; '.join(it['classes'])}. Not shipped; fix or remove it.")
