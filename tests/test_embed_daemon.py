@@ -236,12 +236,17 @@ from memory import rerank_mlx as R  # noqa: E402
 
 _RR = R.WARM_MODEL
 
+# On an explicit surface, which waits its turn. On the warm path a scoring that meets another
+# session's answers "busy" at once, by design (the test below), so five sessions at once
+# passed only while no two overlapped (CI, 2026-12-28: macOS, py3.10).
 _RERANK_SESSION = textwrap.dedent("""
     import sys
     from memory import embed_daemon as D
+    from memory import rerank_mlx as R
     D.SPAWN_ARGS = ["--fake"]
     rr = D.DaemonReranker(sys.argv[1])
-    print(rr.daemon_pid, rr.score("zebra canary lane", ["zebra canary", "llama billing"]))
+    with R.using_reranker(sys.argv[1], explicit=True):
+        print(rr.daemon_pid, rr.score("zebra canary lane", ["zebra canary", "llama billing"]))
 """)
 
 
