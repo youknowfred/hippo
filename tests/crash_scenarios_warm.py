@@ -2,7 +2,7 @@
 
 Kept beside the lane rather than in it, which sits at its module-size cap. The lane passes in
 its own tear machinery (``arm``/``snap``/``assert_unchanged``) and lists what ``scenarios``
-returns in ``_SCENARIOS``; ``CRASH_CONTRACT`` there declares the same three sites.
+returns in ``_SCENARIOS``; ``CRASH_CONTRACT`` there declares the same four sites.
 """
 
 from __future__ import annotations
@@ -32,6 +32,20 @@ def scenarios(arm, snap, assert_unchanged):
         d = os.path.join(str(tmp_path / "data"), "warm")
         assert not [f for f in os.listdir(d) if f.endswith(".server.json")], "absent, never partial"
 
+    def restart_record_detected(tmp_path, monkeypatch, capsys):
+        """A torn restart record refuses the start (no record, no limit), says so in the
+        daemon's log, and leaves the record before it byte-identical."""
+        from memory import embed_daemon_hold as hold
+
+        sock = str(tmp_path / "d.sock")
+        with open(hold.path_for(sock), "w", encoding="utf-8") as fh:
+            fh.write('{"streak": 3, "until": 1.0, "at": 1.0, "error": "x", "trying": 0, "worked_at": 0}')
+        before = snap(hold.path_for(sock))
+        arm(monkeypatch, "embed_daemon_hold", "_write")
+        assert hold.Trial(sock).begin() is False
+        assert_unchanged(before)
+        assert "could not write its restart record" in capsys.readouterr().err
+
     def setup_detected(func):
         def scenario(tmp_path, monkeypatch, capsys):
             """A torn settings write (or the backup before it) exits 1, says nothing was
@@ -52,6 +66,7 @@ def scenarios(arm, snap, assert_unchanged):
 
     return [
         (("recall_warm", "_publish"), "intact", heartbeat_intact),
+        (("embed_daemon_hold", "_write"), "detected", restart_record_detected),
         (("setup_cli", "_apply"), "detected", setup_detected("_apply")),
         (("setup_cli", "_backup"), "detected", setup_detected("_backup")),
     ]

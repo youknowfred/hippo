@@ -1294,9 +1294,15 @@ def build_index(
                 if allow_download:
                     # Online build (bootstrap/manual): one unbounded batch, as before.
                     batch_texts = [all_texts[i] for i in to_embed_idx]
-                    vecs = embed_documents(batch_texts, allow_download=True)
-                    for pos, i in enumerate(to_embed_idx):
-                        new_vecs_by_idx[i] = vecs[pos]
+                    try:
+                        vecs = embed_documents(batch_texts, allow_download=True)
+                    except Exception:
+                        # A model that failed embedded nothing new; the rows this twin holds
+                        # are still good, and cost up to an hour of GPU to make again.
+                        if active_space() is None or not old_row_by_hash:
+                            raise
+                        vecs = ()
+                    new_vecs_by_idx.update(zip(to_embed_idx, vecs))
                 else:
                     # Offline: slice into bounded chunks against ONE overall wall-clock budget
                     # so a large corpus persists whatever it manages instead of all-or-nothing.

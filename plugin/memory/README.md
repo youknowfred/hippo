@@ -193,7 +193,18 @@ re-embedded; its body-chunk rows are reused.
 **Building the twin.** A whole row costs about a second on the 4B, so a 1,000-memory corpus
 is a long build. One server builds a given `high/` at a time (a lock file beside it; the
 other sessions wait for its result), and each pass embeds at most 256 rows and writes them,
-so a session that ends mid-build loses one pass and the next one resumes.
+so a session that ends mid-build loses one pass and the next one resumes. A pass whose model
+fails keeps the rows the twin already holds.
+
+**The shared daemon** ([`embed_daemon.py`](embed_daemon.py), EMB-1). The model itself lives in
+one process per user, which every session's warm server asks over a private socket. It is
+started as a new program, never by a bare `fork`: on macOS a forked process has no connection
+to Metal's compiler. When its model fails three times in a row it exits, and a record beside
+its lock ([`embed_daemon_hold.py`](embed_daemon_hold.py)) limits what happens next for every
+session at once: one fresh start is free, then nobody starts another for 60 s, doubling to an
+hour. Recall serves `lean` meanwhile, and `/hippo:doctor`'s retrieval-profile line says how
+often it failed, the last error and when it is tried again. The log beside the socket
+(`${CLAUDE_PLUGIN_DATA}/embedd/<code>.log`) is dated and turns over at 1 MB.
 
 **The reranker** ([`rerank_mlx.py`](rerank_mlx.py), HCR-4). Qwen3-Reranker-0.6B, scored as
 the model card specifies: `P(yes)` from the final position's yes/no logits. It sits behind
